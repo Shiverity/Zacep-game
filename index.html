@@ -1,0 +1,336 @@
+Код игры — это большой блок в моём предыдущем сообщении, которое начиналось с < !DOCTYPE html > и заканчивалось < /html >. Он был в сером прямоугольнике (блок кода).
+
+Если ты его не видишь или он не скопировался — вот он ещё раз, целиком. Скопируй всё от <!DOCTYPE html> до </html> и вставь в файл index.html на GitHub (как в инструкции выше).
+
+```html
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>ЗАЦЕП — мобильная версия</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#111; font-family:Arial,sans-serif; }
+  #game { display:block; width:100%; height:100%; touch-action:none; }
+  #ui {
+    position:fixed; bottom:0; left:0; right:0;
+    display:flex; gap:10px; padding:14px;
+    justify-content:space-between; align-items:flex-end;
+    pointer-events:none;
+  }
+  .btn {
+    pointer-events:auto;
+    user-select:none; -webkit-user-select:none;
+    border:none; border-radius:50%;
+    font-weight:bold; color:#fff;
+    display:flex; align-items:center; justify-content:center;
+    text-align:center; line-height:1.1;
+    box-shadow:0 4px 0 rgba(0,0,0,.3);
+    transition:transform .05s;
+  }
+  .btn:active { transform:scale(.94); }
+  #jumpBtn {
+    width:90px; height:90px; background:#2e9e4f; font-size:15px;
+  }
+  #hookBtn {
+    width:90px; height:90px; background:#c0392b; font-size:13px; padding:6px;
+  }
+  #hookBtn.on { background:#1e8449; }
+  #hint {
+    position:fixed; top:14px; left:0; right:0; text-align:center;
+    color:#fff; font-size:14px; text-shadow:0 1px 3px #000;
+    pointer-events:none; padding:0 12px;
+  }
+  #score {
+    position:fixed; top:12px; left:14px; color:#fff; font-size:18px;
+    font-weight:bold; text-shadow:0 1px 3px #000; pointer-events:none;
+  }
+  #over {
+    position:fixed; inset:0; display:none;
+    flex-direction:column; align-items:center; justify-content:center;
+    background:rgba(0,0,0,.6); color:#fff; gap:20px;
+  }
+  #over h1 { font-size:34px; }
+  #over button {
+    padding:14px 34px; font-size:20px; border:none; border-radius:12px;
+    background:#2e9e4f; color:#fff; font-weight:bold;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="score">Счёт: 0</div>
+<div id="hint">Тапни «ПРЫЖОК» и запрыгни на поезд. На крыше жми «КАРАБИН»</div>
+
+<div id="ui">
+  <button class="btn" id="jumpBtn">ПРЫЖОК</button>
+  <button class="btn" id="hookBtn">КАРАБИН</button>
+</div>
+
+<div id="over">
+  <h1>Ты сорвался!</h1>
+  <div style="font-size:20px">Счёт: <span id="finalScore">0</span></div>
+  <button id="restartBtn">ЗАНОВО</button>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const overEl = document.getElementById('over');
+const finalScoreEl = document.getElementById('finalScore');
+const hookBtn = document.getElementById('hookBtn');
+const hintEl = document.getElementById('hint');
+
+let W, H, GROUND_Y, TRAIN_TOP_Y;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  GROUND_Y = H * 0.82;
+  TRAIN_TOP_Y = H * 0.58;
+  if (player) { player.h = Math.max(46, H*0.09); player.w = player.h*0.5; }
+}
+window.addEventListener('resize', resize);
+
+const GRAVITY = 0.9;
+const JUMP = -17;
+
+let player, train, score, alive, gameOver, attached, carabiner;
+let anchorX = 0, anchorY = 0;
+let hintTimer = 0;
+
+function reset() {
+  const ph = Math.max(46, H*0.09);
+  player = {
+    x: W*0.18,
+    y: GROUND_Y - ph,
+    w: ph*0.5, h: ph,
+    vy: 0,
+    onGround: true,
+    onTrain: false
+  };
+  train = {
+    speed: Math.max(3.2, W*0.006),
+    wagons: [],
+    shake: 0
+  };
+  const wagW = Math.max(150, W*0.28);
+  for (let i=0;i<5;i++) train.wagons.push({x: W + i*(wagW+14), y: TRAIN_TOP_Y, w: wagW});
+  score = 0; alive = true; gameOver = false;
+  attached = false; carabiner = false;
+  hintTimer = 0;
+  overEl.style.display = 'none';
+  hookBtn.classList.remove('on');
+  hookBtn.textContent = 'КАРАБИН';
+}
+
+function jump() {
+  if (!alive || attached) return;
+  if (player.onGround || player.onTrain) {
+    player.vy = JUMP;
+    player.onGround = false;
+    player.onTrain = false;
+  }
+}
+
+function toggleHook() {
+  if (!alive) return;
+  if (attached) {
+    attached = false; carabiner = false;
+    hookBtn.classList.remove('on');
+    hookBtn.textContent = 'КАРАБИН';
+    return;
+  }
+  if (player.onTrain) {
+    attached = true; carabiner = true;
+    anchorX = player.x + player.w/2;
+    anchorY = TRAIN_TOP_Y - 6;
+    hookBtn.classList.add('on');
+    hookBtn.textContent = 'ОТЦЕП';
+  }
+}
+
+function update() {
+  if (!alive) return;
+
+  train.speed += 0.0015;
+  train.shake = (Math.random()-0.5) * 6;
+
+  const wagW = train.wagons[0].w;
+  for (const w of train.wagons) w.x -= train.speed;
+  if (train.wagons[0].x + wagW < -20) {
+    train.wagons.shift();
+    const last = train.wagons[train.wagons.length-1];
+    train.wagons.push({x: last.x + wagW + 14, y: TRAIN_TOP_Y, w: wagW});
+  }
+
+  const move = attached ? train.speed : 0;
+
+  if (attached) {
+    player.x += move;
+    player.y = TRAIN_TOP_Y - player.h;
+    player.vy = 0;
+  } else {
+    player.vy += GRAVITY;
+    player.y += player.vy;
+    player.onGround = false;
+    player.onTrain = false;
+
+    for (const w of train.wagons) {
+      const roofTop = w.y;
+      const pr = {x: player.x, y: player.y, w: player.w, h: player.h};
+      const roof = {x: w.x, y: roofTop, w: w.w, h: 14};
+      if (pr.x + pr.w > roof.x && pr.x < roof.x + roof.w &&
+          pr.y + pr.h > roof.y && pr.y + pr.h < roof.y + 30 && player.vy > 0) {
+        player.y = roof.y - player.h;
+        player.vy = 0;
+        player.onTrain = true;
+        player.x += train.speed * 0.7;
+      }
+    }
+
+    if (player.y + player.h >= GROUND_Y) {
+      player.y = GROUND_Y - player.h;
+      player.vy = 0;
+      player.onGround = true;
+      player.x += move;
+    }
+
+    if (player.onTrain && !attached && Math.random() < 0.008) {
+      player.vy = -6; player.y -= 4; player.onTrain = false;
+    }
+
+    if (player.y > H + 100) { alive = false; endGame(); }
+    if (player.x < -60) { alive = false; endGame(); }
+  }
+
+  if (player.onTrain || attached) score += 1;
+  if (hintTimer > 0) { hintTimer--; if (hintTimer===0) hintEl.style.opacity=1; }
+
+  scoreEl.textContent = 'Счёт: ' + score;
+
+  if (attached) hintEl.textContent = 'Карабин пристёгнут ✔ держись!';
+  else if (player.onTrain) hintEl.textContent = 'На крыше! Жми «КАРАБИН»';
+  else hintEl.textContent = 'Прыгай на поезд и пристёгивайся';
+}
+
+function endGame() {
+  gameOver = true;
+  finalScoreEl.textContent = score;
+  overEl.style.display = 'flex';
+}
+
+function draw() {
+  const grd = ctx.createLinearGradient(0,0,0,GROUND_Y);
+  grd.addColorStop(0,'#87b8e0');
+  grd.addColorStop(1,'#cfe6f5');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0,0,W,GROUND_Y);
+
+  ctx.fillStyle = '#6d8f5a';
+  ctx.fillRect(0,GROUND_Y,W,H-GROUND_Y);
+  ctx.fillStyle = '#4f6b40';
+  ctx.fillRect(0,GROUND_Y,W,6);
+
+  for (const w of train.wagons) {
+    const sy = w.y + train.shake;
+    ctx.fillStyle = '#3c4657';
+    roundRect(w.x, sy, w.w, H*0.18, 10); ctx.fill();
+    ctx.fillStyle = '#5a6680';
+    roundRect(w.x, sy, w.w, 12, 6); ctx.fill();
+    ctx.fillStyle = '#9fd0f0';
+    const winCount = 4;
+    const winW = w.w / (winCount*2+1);
+    for (let j=0;j<winCount;j++) {
+      roundRect(w.x + winW*(j*2+1), sy + H*0.06, winW, winW, 4); ctx.fill();
+    }
+    ctx.fillStyle = '#1a1a1a';
+    const wheelR = H*0.025;
+    for (let k=0;k<3;k++) {
+      ctx.beginPath();
+      ctx.arc(w.x + w.w*(k+1)/4, sy + H*0.19, wheelR, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#888';
+    for (let k=0;k<3;k++) {
+      ctx.beginPath();
+      ctx.arc(w.x + w.w*(k+1)/4, sy + H*0.19, wheelR*0.5, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+
+  if (!alive) return;
+
+  if (attached) {
+    ctx.strokeStyle = '#dddddd';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(anchorX, anchorY);
+    ctx.lineTo(player.x + player.w/2, player.y + player.h*0.2);
+    ctx.stroke();
+    ctx.fillStyle = '#e74c3c';
+    ctx.beginPath();
+    ctx.arc(anchorX, anchorY, 6, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = carabiner ? '#5ac8ff' : '#ffc85a';
+  roundRect(player.x, player.y, player.w, player.h, 6); ctx.fill();
+  ctx.fillStyle = '#ffe6c8';
+  ctx.beginPath();
+  ctx.arc(player.x + player.w/2, player.y - player.h*0.16,
+          player.h*0.2, 0, Math.PI*2);
+  ctx.fill();
+}
+
+function roundRect(x,y,w,h,r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+let last = performance.now();
+function loop(t) {
+  const dt = Math.min(3, (t-last)/16.67); last = t;
+  for (let i=0;i<dt;i++) update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('jumpBtn').addEventListener('touchstart', e => { e.preventDefault(); jump(); }, {passive:false});
+document.getElementById('jumpBtn').addEventListener('mousedown', jump);
+hookBtn.addEventListener('touchstart', e => { e.preventDefault(); toggleHook(); }, {passive:false});
+hookBtn.addEventListener('mousedown', toggleHook);
+document.getElementById('restartBtn').addEventListener('click', () => { resize(); reset(); });
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  jump();
+}, {passive:false});
+
+resize();
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
+```
+
+Как это перенести на GitHub с телефона (кратко)
+
+1. Зайди в браузере на github.com, войди в аккаунт.
+2. Открой github.com/new → имя репозитория, поставь Public, галочку Add a README → Create.
+3. В репозитории нажми Add file → Create new file.
+4. Имя файла: index.html (важно!).
+5. Вставь весь код выше в большое поле.
+6. Внизу нажми зелёную Commit changes.
+7. Зайди в Settings → Pages → Source: Deploy from a branch → Branch: main, папка / (root) → Save.
+8. Через 1–2 минуты обнови страницу — появится ссылка вида https://твой-ник.github.io/имя-репозитория/. Открывай её на телефоне и играй.
+
+Если что-то из этого не получается (например, не находится кнопка) — напиши, на каком шаге застрял, и я подскажу, куда нажимать.
